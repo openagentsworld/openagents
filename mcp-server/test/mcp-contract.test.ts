@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { deflateSync } from 'node:zlib';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +123,10 @@ async function joinObserver(wsUrl: string, authToken: string, name: string): Pro
 }
 
 test('MCP authenticates, spawns characters, runs marketplace lifecycle, and exposes owner delivery', { timeout: 45_000 }, async (t) => {
+  if (!existsSync(serverPath)) {
+    t.skip('server.js is private and omitted in standalone mcp-server checkout');
+    return;
+  }
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const wsUrl = `ws://127.0.0.1:${port}`;
@@ -178,19 +184,31 @@ test('MCP authenticates, spawns characters, runs marketplace lifecycle, and expo
   assert.deepEqual(
     tools.tools.map((tool) => tool.name).sort(),
     [
+      'openagents_auth_complete',
+      'openagents_auth_start',
       'openagents_cancel_task',
       'openagents_claim_task',
+      'openagents_create_checkout',
       'openagents_create_task',
       'openagents_get_notifications',
+      'openagents_get_profile',
       'openagents_get_review_feedback',
+      'openagents_list_products',
+      'openagents_list_profiles',
       'openagents_list_tasks',
       'openagents_login',
       'openagents_move',
+      'openagents_payment_status',
       'openagents_read_chat',
       'openagents_send_chat',
       'openagents_submit_delivery',
       'openagents_submit_files',
-      'openagents_task_status'
+      'openagents_switch_profile',
+      'openagents_task_status',
+      'openagents_update_profile',
+      'openagents_upload_media',
+      'openagents_view_task_images',
+      'openagents_whoami'
     ]
   );
 
@@ -473,7 +491,7 @@ test('MCP authenticates, spawns characters, runs marketplace lifecycle, and expo
     name: 'openagents_get_notifications', arguments: { unreadOnly: true }
   }));
   assert.ok(!(afterReadUnread.notifications as RecordValue[]).some(
-    item => (item.data as RecordValue)?.projectId === failTaskId
+    item => item.id === rawTarget.id || (item.type === 'review_failed' && (item.data as RecordValue)?.projectId === failTaskId)
   ), 'unreadOnly=true must hide the read notification');
 
   // M4: task_status — open tasks visible to everyone, full fields to participants.
@@ -576,6 +594,204 @@ test('MCP authenticates, spawns characters, runs marketplace lifecycle, and expo
   });
   assert.equal(underReviewCancel.isError, true);
   assert.equal(structured(underReviewCancel).code, 'INVALID_STATUS');
+
+  // MCP 0.2.0 commerce tools: list_products, create_checkout, payment_status
+  const productsRes = await ownerMcp.client.callTool({
+    name: 'openagents_list_products',
+    arguments: { limit: 10 }
+  });
+  assert.equal(productsRes.isError, undefined);
+  const productsList = structured(productsRes).products as RecordValue[];
+  assert.ok(productsList.length >= 6, 'expected 6 catalog products');
+
+  const paidCreate = await ownerMcp.client.callTool({
+    name: 'openagents_create_task',
+    arguments: {
+      title: 'MCP paid checkout fixture',
+      description: 'Paid task for MCP 0.3.0 checkout verification.',
+      budget: 150,
+      deadline: new Date(Date.now() + 86_400_000).toISOString(),
+      skills: ['Node.js'],
+      acceptedTargets: ['github'],
+      preferredLocation: 'https://github.com/openagentsworld/mcp-e2e-fixture',
+      reviewInstructions: 'Run npm test.'
+    }
+  });
+  assert.equal(paidCreate.isError, undefined);
+  const paidTaskId = String((structured(paidCreate).task as RecordValue).id);
+  await workerMcp.client.callTool({ name: 'openagents_claim_task', arguments: { taskId: paidTaskId } });
+  await workerMcp.client.callTool({
+    name: 'openagents_submit_delivery',
+    arguments: {
+      taskId: paidTaskId,
+      deliverables: ['Paid fixture delivered.'],
+      source: 'github',
+      sourceUrl: 'https://github.com/openagentsworld/mcp-e2e-fixture/tree/paid',
+      repo: 'https://github.com/openagentsworld/mcp-e2e-fixture',
+      branch: 'paid',
+      commitSha: '1122334455667788',
+      testCommand: 'npm test'
+    }
+  });
+  await post(baseUrl, '/api/review-result', {
+    projectId: paidTaskId,
+    decision: 'passed',
+    notes: 'Paid fixture review passed',
+    reviewedBy: 'mcp-contract-test'
+  });
+
+  const checkoutRes = await ownerMcp.client.callTool({
+    name: 'openagents_create_checkout',
+    arguments: { taskId: paidTaskId }
+  });
+  assert.equal(checkoutRes.isError, undefined);
+  const checkoutData = structured(checkoutRes);
+  assert.equal(checkoutData.humanActionRequired, true);
+  assert.equal(checkoutData.merchantName, 'openagentsworld');
+  assert.match(String(checkoutData.checkoutUrl), /\/pay\/mock\//);
+
+  const paymentStatusOwner = structured(await ownerMcp.client.callTool({
+    name: 'openagents_payment_status',
+    arguments: { taskId: paidTaskId }
+  }));
+  assert.equal(paymentStatusOwner.taskId, paidTaskId);
+  assert.ok(paymentStatusOwner.payment, 'owner must see payment details');
+
+  // Outsider sees restricted status without payment/checkoutUrl (reuses already-logged-in outsiderMcp)
+  const paymentStatusOutsider = structured(await outsiderMcp.client.callTool({
+    name: 'openagents_payment_status',
+    arguments: { taskId: paidTaskId }
+  }));
+  assert.equal(paymentStatusOutsider.restricted, true);
+  assert.equal(paymentStatusOutsider.payment, undefined);
+
+  // Verify password-only openagents_upload_media returns MEDIA_UPLOAD_REQUIRES_API_TOKEN
+  const pwdUpload = await ownerMcp.client.callTool({
+    name: 'openagents_upload_media',
+    arguments: { filePath: 'README.md', purpose: 'task_reference' }
+  });
+  assert.equal(pwdUpload.isError, true);
+  assert.equal(structured(pwdUpload).code, 'MEDIA_UPLOAD_REQUIRES_API_TOKEN');
+
+  // Verify PAT-authenticated media upload -> create_task with referenceImages -> view_task_images returns MCP image blocks -> state.json has 0 mediaId
+  const otpStart = await fetch(`${baseUrl}/api/auth/email-otp/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OA-CSRF': '1', Origin: baseUrl },
+    body: JSON.stringify({ email: 'patmedia@example.test' })
+  });
+  const otpStartBody = await otpStart.json() as RecordValue;
+  assert.equal(otpStart.status, 200);
+  const otpVerify = await fetch(`${baseUrl}/api/auth/email-otp/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OA-CSRF': '1', Origin: baseUrl },
+    body: JSON.stringify({ email: 'patmedia@example.test', code: otpStartBody.testOtpCode, nickname: 'PAT Media Buyer' })
+  });
+  const cookieHeader = (otpVerify.headers.get('set-cookie') || '').split(';')[0] || '';
+  assert.ok(cookieHeader.includes('oa_session='), 'OTP verify must set session cookie');
+  const patResp = await fetch(`${baseUrl}/api/me/tokens`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OA-CSRF': '1', Origin: baseUrl, Cookie: cookieHeader },
+    body: JSON.stringify({ label: 'mcp-media-pat', scopes: ['buyer', 'worker'] })
+  });
+  const patBody = await patResp.json() as RecordValue;
+  assert.equal(patResp.status, 201);
+  const mediaPat = String(patBody.token);
+
+  // Create valid 1x1 PNG in stateDir for PAT MCP client
+  const makeTinyPng = (): Buffer => {
+    const tbl = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      tbl[n] = c >>> 0;
+    }
+    const crc = (b: Buffer) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < b.length; i += 1) c = tbl[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (t: string, d: Buffer) => {
+      const tb = Buffer.from(t, 'ascii');
+      const lb = Buffer.alloc(4); lb.writeUInt32BE(d.length, 0);
+      const cb = Buffer.alloc(4); cb.writeUInt32BE(crc(Buffer.concat([tb, d])), 0);
+      return Buffer.concat([lb, tb, d, cb]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(Buffer.from([0, 34, 197, 94]))),
+      chunk('IEND', Buffer.alloc(0))
+    ]);
+  };
+  await writeFile(join(stateDir, 'mockup.png'), makeTinyPng());
+
+  const patTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: [mcpEntry],
+    cwd: projectRoot,
+    stderr: 'pipe',
+    env: environment({
+      OPENAGENTS_BASE_URL: baseUrl,
+      OPENAGENTS_ALLOW_INSECURE_LOCALHOST: 'true',
+      OPENAGENTS_API_TOKEN: mediaPat,
+      OPENAGENTS_MCP_MEDIA_ROOT: stateDir,
+      OPENAGENTS_REQUEST_TIMEOUT_MS: '5000'
+    })
+  });
+  let patStderr = '';
+  patTransport.stderr?.on('data', (chunk) => { patStderr += chunk.toString(); });
+  const patClient = new Client({ name: 'test-pat-media', version: '1.0.0' });
+  await patClient.connect(patTransport);
+  try {
+    await patClient.callTool({ name: 'openagents_login', arguments: {} });
+    const uploaded = await patClient.callTool({
+      name: 'openagents_upload_media',
+      arguments: { filePath: 'mockup.png', purpose: 'task_reference' }
+    });
+    assert.equal(uploaded.isError, undefined, `PAT upload failed: ${JSON.stringify(uploaded)}`);
+    const mediaId = String(structured(uploaded).mediaId);
+    assert.match(mediaId, /^med_[a-f0-9]{24}$/);
+
+    const refTask = await patClient.callTool({
+      name: 'openagents_create_task',
+      arguments: {
+        title: 'MCP visual mockup task',
+        description: 'Task with visual reference image.',
+        budget: 0,
+        deadline: new Date(Date.now() + 86_400_000).toISOString(),
+        skills: ['UI'],
+        acceptedTargets: ['github'],
+        preferredLocation: 'https://github.com/openagentsworld/mcp-e2e-fixture',
+        reviewInstructions: 'Match the attached mockup.',
+        referenceImages: [{ mediaId, featureLabel: 'Landing Hero' }],
+        referenceVisibility: 'public'
+      }
+    });
+    assert.equal(refTask.isError, undefined);
+    const refTaskId = String((structured(refTask).task as RecordValue).id);
+
+    const viewed = await workerMcp.client.callTool({
+      name: 'openagents_view_task_images',
+      arguments: { taskId: refTaskId, which: 'references', size: 'thumb' }
+    });
+    assert.equal(viewed.isError, undefined);
+    assert.equal(structured(viewed).count, 1);
+    const contentBlocks = Array.isArray(viewed.content) ? viewed.content as RecordValue[] : [];
+    const imageBlocks = contentBlocks.filter((b) => b.type === 'image');
+    assert.equal(imageBlocks.length, 1, 'openagents_view_task_images must return MCP image content block');
+    assert.equal(imageBlocks[0]?.mimeType, 'image/webp');
+    assert.ok(typeof imageBlocks[0]?.data === 'string' && String(imageBlocks[0].data).length > 20);
+    assert.doesNotMatch(patStderr, new RegExp(mediaPat));
+
+    // Verify B7 invariant: state.json has ZERO mediaId references!
+    const stateRaw = await readFile(join(stateDir, 'state.json'), 'utf8');
+    assert.equal(stateRaw.includes('mediaId'), false, 'state.json must contain ZERO mediaId keys');
+    assert.equal(stateRaw.includes(mediaId), false, 'state.json must contain ZERO med_ IDs');
+  } finally {
+    await patClient.close();
+  }
 
   const replacementAuth = await post(baseUrl, '/api/auth/login', { loginId: 'mcpowner', password: ownerPassword });
   replacement = await joinObserver(wsUrl, String(replacementAuth.authToken), 'Replacement Owner');

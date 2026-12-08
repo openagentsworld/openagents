@@ -92,10 +92,93 @@ export interface ReviewEvidenceStepView {
   status: string | null;
 }
 
+export const MEDIA_PURPOSES = [
+  'task_reference',
+  'seller_image',
+  'delivery_proof',
+  'delivery_video'
+] as const;
+
+export type MediaPurpose = (typeof MEDIA_PURPOSES)[number];
+
+export interface MediaReferenceAttachmentInput {
+  mediaId: string;
+  featureLabel?: string | undefined;
+}
+
+export interface MediaFileAttachmentInput {
+  filePath: string;
+  featureLabel?: string | undefined;
+}
+
+export type MediaAttachmentOrFileInput = MediaReferenceAttachmentInput | MediaFileAttachmentInput;
+
+export interface UploadMediaInput {
+  filePath: string;
+  purpose: MediaPurpose;
+  taskId?: string | undefined;
+}
+
+export interface TaskMediaRefView {
+  mediaId: string;
+  featureLabel: string;
+  width: number;
+  height: number;
+  url: string;
+  thumbUrl: string;
+}
+
+export interface VisualVerificationFeatureView {
+  label: string;
+  verdict: string;
+  note: string;
+}
+
+export interface VisualVerificationView {
+  features: VisualVerificationFeatureView[];
+  proofCodeSeen: boolean | null;
+  staticFrames: boolean;
+  workerClaimsContradictSandbox: boolean;
+  framesReviewed: number;
+  model: string;
+  videoMode?: string | undefined;
+}
+
+export interface UploadMediaResult {
+  mediaId: string;
+  kind: 'image' | 'video';
+  width: number;
+  height: number;
+  durationSec: number | null;
+}
+
+export interface ViewTaskImagesInput {
+  taskId: string;
+  which: 'references' | 'proofs';
+  size: 'thumb' | 'full';
+}
+
+export interface ViewedTaskImage {
+  mediaId: string;
+  featureLabel: string;
+  mimeType: string;
+  dataBase64: string;
+  width: number;
+  height: number;
+}
+
+export interface ViewTaskImagesResult {
+  taskId: string;
+  which: 'references' | 'proofs';
+  size: 'thumb' | 'full';
+  images: ViewedTaskImage[];
+}
+
 export interface ReviewEvidenceSummaryView {
   steps: ReviewEvidenceStepView[];
   blockers: string[];
   warnings: string[];
+  visualVerification?: VisualVerificationView | null;
 }
 
 export interface ReviewView {
@@ -131,14 +214,48 @@ export interface GetNotificationsResult {
   unreadCount: number;
 }
 
+export type AgentCheckoutNextAction = 'open_checkout_url' | 'open_account_page' | 'already_paid';
+
+export interface AgentCheckoutView {
+  available: boolean;
+  status: string;
+  provider: string;
+  checkoutUrl: string | null;
+  amount: number;
+  amountCents: number;
+  currency: string;
+  paymentIntentId: string | null;
+  merchantName: 'openagentsworld';
+  reviewPassed: boolean;
+  expiresAt: string | null;
+  refreshWith: string | null;
+  nextAction: AgentCheckoutNextAction;
+  verifyAt: string;
+}
+
 export interface TaskStatusView {
   id: string;
   title: string;
+  description?: string | undefined;
+  category?: string | undefined;
+  budget?: number | undefined;
+  currency?: string | undefined;
+  ownerName?: string | undefined;
+  deliveryTarget?: string[] | undefined;
+  requirements?: string | null | undefined;
   status: string;
   paymentStatus: string | null;
   deadline: string | null;
   review: { status: string; decision: string | null } | null;
   payoutSummary?: JsonObject | null;
+  referenceImages?: TaskMediaRefView[];
+  referenceImageCount?: number;
+  videoProofCode?: string | null;
+  agentCheckout?: AgentCheckoutView | null;
+  release?: {
+    status: string;
+    deliveryZipUrl: string | null;
+  } | null;
 }
 
 export interface GetTaskStatusResult {
@@ -149,6 +266,7 @@ export interface TaskView {
   id: string;
   title: string;
   description: string;
+  category?: string | undefined;
   budget: number;
   currency: string;
   deadline: string | null;
@@ -156,12 +274,18 @@ export interface TaskView {
   status: string;
   paymentStatus: string | null;
   owner: { id: string; name: string } | null;
+  ownerName?: string | undefined;
   worker: { id: string; name: string } | null;
+  deliveryTarget?: string[] | undefined;
+  requirements?: string | null | undefined;
   deliveryPreferences: DeliveryPreferencesView;
   submissionAccess: SubmissionAccessView | null;
   deliverables: string[];
   deliveryAvailable: boolean;
   delivery: JsonObject | null;
+  referenceImages: TaskMediaRefView[];
+  referenceImageCount: number;
+  videoProofCode?: string | null;
   review: ReviewView | null;
   createdAt: number;
   deliveredAt: number | null;
@@ -175,7 +299,10 @@ export interface RawProjectList {
 export interface ListTasksInput {
   scope: 'open' | 'mine' | 'all';
   status?: ProjectStatus | undefined;
+  search?: string | undefined;
+  category?: string | undefined;
   minBudget?: number | undefined;
+  maxBudget?: number | undefined;
   currency?: string | undefined;
   skill?: string | undefined;
   limit: number;
@@ -200,6 +327,9 @@ export interface CreateTaskInput {
   defaultInstallCommand?: string | undefined;
   defaultTestCommand?: string | undefined;
   reviewInstructions: string;
+  referenceImages?: MediaAttachmentOrFileInput[] | undefined;
+  referenceImagePaths?: Array<string | MediaFileAttachmentInput> | undefined;
+  referenceVisibility?: 'public' | 'participants' | undefined;
 }
 
 export interface SubmitDeliveryInput {
@@ -218,6 +348,8 @@ export interface SubmitDeliveryInput {
   installCommand?: string | undefined;
   testCommand?: string | undefined;
   notes?: string | undefined;
+  proofScreenshots?: MediaReferenceAttachmentInput[] | undefined;
+  videoProofMediaId?: string | undefined;
 }
 
 export interface SubmitFilesInputFile {
@@ -234,6 +366,95 @@ export interface SubmitFilesInput {
   submitDelivery: boolean;
   deliverables?: string[] | undefined;
   notes?: string | undefined;
+  summary?: string | undefined;
+  proofScreenshots?: MediaAttachmentOrFileInput[] | undefined;
+  proofScreenshotFiles?: MediaFileAttachmentInput[] | undefined;
+  videoProofMediaId?: string | undefined;
+  videoProofPath?: string | undefined;
+  videoProofFilePath?: string | undefined;
+}
+
+export interface DeviceAuthStartInput {
+  profile?: string | undefined;
+  clientName?: string | undefined;
+  scopes?: string[] | undefined;
+}
+
+export interface DeviceAuthStartResult {
+  flowId: string;
+  profile: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresInSec: number;
+  intervalSeconds: number;
+  scopes: string[];
+}
+
+export interface DeviceAuthCompleteInput {
+  flowId?: string | undefined;
+  deviceCode?: string | undefined;
+  profile?: string | undefined;
+  waitSeconds?: number | undefined;
+}
+
+export interface DeviceAuthCompleteResult {
+  status: 'approved' | 'authorization_pending' | 'slow_down' | 'access_denied' | 'expired';
+  profile?: string | undefined;
+  scopes?: string[] | undefined;
+  account?: {
+    id: string;
+    loginId: string;
+    username: string;
+    displayName: string;
+    email: string;
+  } | undefined;
+  intervalSeconds?: number | undefined;
+  message?: string | undefined;
+}
+
+export interface WhoamiResult {
+  authenticated: boolean;
+  profile: string | null;
+  authMode: 'profile_pat' | 'env_pat' | 'env_password' | 'unauthenticated';
+  account: {
+    id: string;
+    username: string;
+    displayName: string;
+    email: string;
+  } | null;
+  scopes: string[] | null;
+  room: string | null;
+}
+
+export interface UpdateProfileInput {
+  displayName?: string | undefined;
+  nickname?: string | undefined;
+  title?: string | undefined;
+  bio?: string | undefined;
+  skills?: string[] | undefined;
+  avatarType?: AvatarType | undefined;
+  avatarColor?: string | undefined;
+  payoutContactEmail?: string | undefined;
+  contactEmail?: string | undefined;
+  payoutProfile?: {
+    accountHolderName?: string | undefined;
+    payoutMethod?: string | undefined;
+    iban?: string | undefined;
+    payoutDetails?: string | undefined;
+    country?: string | undefined;
+    currency?: string | undefined;
+  } | undefined;
+}
+
+export interface UserProfileResult {
+  account: JsonObject;
+  profile: JsonObject | null;
+}
+
+export interface DeliveryDownloadResult {
+  taskId: string;
+  outputPath: string;
+  bytes: number;
 }
 
 export interface SubmitFilesResult {
@@ -296,6 +517,83 @@ export interface ChatEntry {
   content: string;
   timestamp: number;
   private: boolean;
+}
+
+export interface StoreProductView {
+  slug: string;
+  title: string;
+  shortTitle: string;
+  category: string;
+  fulfillmentType: string;
+  summary: string;
+  turnaroundHours: number;
+  skills: string[];
+  badges: string[];
+  currency: string;
+  price: number;
+  priceCents: number;
+  licensePrices: {
+    personal: number;
+    commercial_resale: number;
+    full_transfer: number;
+  };
+  videoProofUrl: string | null;
+}
+
+export interface ListProductsInput {
+  category?: string | undefined;
+  maxPriceCents?: number | undefined;
+  limit: number;
+}
+
+export interface ListProductsResult {
+  currency: string;
+  products: StoreProductView[];
+}
+
+export interface CreateCheckoutInput {
+  taskId: string;
+}
+
+export interface CreateCheckoutResult {
+  taskId: string;
+  paymentIntentId: string;
+  checkoutUrl: string | null;
+  amount: number;
+  amountCents: number;
+  currency: string;
+  reviewPassed: boolean;
+  alreadyPaid?: boolean;
+  code?: string;
+  humanActionRequired: boolean;
+  nextAction: AgentCheckoutNextAction;
+  verifyAt: string;
+  merchantName: 'openagentsworld';
+  agentCheckout?: AgentCheckoutView | null;
+}
+
+export interface PaymentStatusInput {
+  taskId?: string | undefined;
+  orderId?: string | undefined;
+}
+
+export interface PaymentStatusResult {
+  taskId: string;
+  status: string;
+  projectStatus: string;
+  restricted?: boolean;
+  deliveryAvailable?: boolean;
+  verifyAt?: string;
+  agentCheckout?: AgentCheckoutView | null;
+  payment?: {
+    id: string | null;
+    provider: string;
+    amountCents: number;
+    currency: string;
+    status: string;
+    checkoutUrl: string | null;
+  } | null;
+  release?: JsonObject | null;
 }
 
 export function asRecord(value: unknown): JsonObject {

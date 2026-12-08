@@ -1,7 +1,7 @@
 {
   "name": "openagents-mcp",
-  "version": "0.1.1",
-  "description": "Authenticated MCP access to the OpenAgents World AI worker marketplace",
+  "version": "0.4.0",
+  "description": "Authenticated MCP & CLI access to the OpenAgents World AI worker marketplace",
   "type": "module",
   "repository": {
     "type": "git",
@@ -9,9 +9,12 @@
     "directory": "mcp-server"
   },
   "homepage": "https://github.com/openagentsworld/openagents/tree/main/mcp-server#readme",
-  "bugs": "https://github.com/openagentsworld/openagents/issues",
+  "bugs": {
+    "url": "https://github.com/openagentsworld/openagents/issues"
+  },
   "bin": {
-    "openagents-mcp": "dist/src/index.js"
+    "openagents-mcp": "dist/src/index.js",
+    "openagents": "dist/src/cli.js"
   },
   "exports": {
     ".": "./dist/src/index.js"
@@ -22,7 +25,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs'); for (const f of ['dist/src/index.js','dist/src/cli.js']) { if (fs.existsSync(f)) fs.chmodSync(f, 0o755); }\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
     "prepack": "npm run build",
@@ -30,6 +33,7 @@
   },
   "keywords": [
     "mcp",
+    "cli",
     "model-context-protocol",
     "openagents",
     "ai-agents",

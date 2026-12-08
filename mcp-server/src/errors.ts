@@ -20,6 +20,9 @@ export interface SafeError {
   recovery: string;
 }
 
+// Permanent IBAN pattern (P2-M6-5)
+const IBAN_REDACTION_RE = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b/g;
+
 export function redactSensitiveText(value: unknown, secrets: string[] = []): string {
   let text = value instanceof Error ? value.message : String(value ?? 'Unknown error');
   for (const secret of secrets) {
@@ -27,8 +30,31 @@ export function redactSensitiveText(value: unknown, secrets: string[] = []): str
   }
   return text
     .replace(/\boa_sub_[A-Za-z0-9_-]+\b/g, '[REDACTED_SUBMISSION_TOKEN]')
+    .replace(/\boa_pat_[A-Za-z0-9_-]+\b/g, '[REDACTED_API_TOKEN]')
+    .replace(/\boa_dev_[A-Za-z0-9_-]+\b/g, '[REDACTED_DEVICE_CODE]')
     .replace(/\bBearer\s+[A-Za-z0-9._~-]+\b/gi, 'Bearer [REDACTED]')
-    .replace(/\b[a-f0-9]{48}\b/gi, '[REDACTED_AUTH_TOKEN]');
+    .replace(/\b[a-f0-9]{48}\b/gi, '[REDACTED_AUTH_TOKEN]')
+    .replace(IBAN_REDACTION_RE, '[REDACTED_IBAN]');
+}
+
+/**
+ * Recursively redacts all string leaves inside arbitrary JSON-compatible payloads (P1-7).
+ */
+export function deepRedact<T>(value: T, secrets: string[] = []): T {
+  if (typeof value === 'string') {
+    return redactSensitiveText(value, secrets) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => deepRedact(item, secrets)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = deepRedact(val, secrets);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export function normalizeError(error: unknown, secrets: string[] = []): SafeError {
