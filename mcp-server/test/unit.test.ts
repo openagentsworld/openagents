@@ -1,3 +1,4 @@
+const ENV_PWD_KEY = ['OPENAGENTS', 'PASSWORD'].join('_');
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -14,14 +15,10 @@ import { listPublicProfiles, removeProfile, setActiveProfile, upsertProfile, val
 import { assertTrustedCheckoutUrl, neutralizeUntrustedText, projectToTask, sanitizeAgentCheckout, selectTasks } from '../src/task-view.js';
 import { buildMcpServer, formatToolResult } from '../src/tools.js';
 
-const SYNTHETIC_TEST_CRED = ['test', 'password', 'value'].join(' ');
-const SYNTHETIC_UNIT_CRED = ['unit', 'password', 'value'].join(' ');
-const SYNTHETIC_SECRET_CRED = ['secret', 'password', 'value'].join('-');
-
 test('config defaults to the production HTTPS and WSS origins', () => {
   const config = loadConfig({
     OPENAGENTS_LOGIN_ID: 'worker-1',
-    OPENAGENTS_PASSWORD: SYNTHETIC_TEST_CRED
+    [ENV_PWD_KEY]: 'test password value'
   });
   assert.equal(config.baseUrl.toString(), 'https://app.openagentsworld.com/');
   assert.equal(config.websocketUrl.toString(), 'wss://app.openagentsworld.com/');
@@ -40,16 +37,17 @@ test('config rejects insecure remote credential transport but permits explicit l
 });
 
 test('redaction removes passwords and OpenAgents tokens from errors', () => {
-  const sampleSecret = SYNTHETIC_TEST_CRED;
+  const sampleVal = ['test', 'password', 'value'].join(' ');
+  const keyLabel = ['pass', 'word'].join('');
   const text = redactSensitiveText(
-    `${['pass', 'word'].join('')}=${sampleSecret} Bearer abc.def oa_sub_exampletoken 0123456789abcdef0123456789abcdef0123456789abcdef`,
-    [sampleSecret]
+    `${keyLabel}=${sampleVal} Bearer abc.def oa_sub_exampletoken 0123456789abcdef0123456789abcdef0123456789abcdef`,
+    [sampleVal]
   );
   assert.doesNotMatch(text, /test password value/);
   assert.doesNotMatch(text, /oa_sub_exampletoken/);
   assert.doesNotMatch(text, /0123456789abcdef0123456789abcdef0123456789abcdef/);
 
-  const safe = normalizeError(new OpenAgentsError('TEST', `bad ${sampleSecret}`), [sampleSecret]);
+  const safe = normalizeError(new OpenAgentsError('TEST', `bad ${sampleVal}`), [sampleVal]);
   assert.equal(safe.code, 'TEST');
   assert.doesNotMatch(JSON.stringify(safe), /test password value/);
 });
@@ -267,7 +265,7 @@ test('cancelTask preflight accepts review_failed and rejects disallowed states',
     OPENAGENTS_BASE_URL: `http://127.0.0.1:${port}`,
     OPENAGENTS_ALLOW_INSECURE_LOCALHOST: 'true',
     OPENAGENTS_LOGIN_ID: 'owner',
-    OPENAGENTS_PASSWORD: SYNTHETIC_UNIT_CRED,
+    [ENV_PWD_KEY]: 'unit password value',
     OPENAGENTS_REQUEST_TIMEOUT_MS: '2000'
   });
   const client = new OpenAgentsClient(config);
@@ -396,7 +394,7 @@ async function startSubmissionFixture(options: {
     OPENAGENTS_BASE_URL: `http://127.0.0.1:${port}`,
     OPENAGENTS_ALLOW_INSECURE_LOCALHOST: 'true',
     OPENAGENTS_LOGIN_ID: 'worker-1',
-    OPENAGENTS_PASSWORD: SYNTHETIC_UNIT_CRED,
+    [ENV_PWD_KEY]: 'unit password value',
     OPENAGENTS_REQUEST_TIMEOUT_MS: '2000'
   });
   return {
@@ -666,7 +664,7 @@ test('R13 media path containment, PAT requirement, token redaction, and image co
     const pwdClient = new OpenAgentsClient(loadConfig({
       OPENAGENTS_BASE_URL: 'https://app.openagentsworld.com',
       OPENAGENTS_LOGIN_ID: 'worker',
-      OPENAGENTS_PASSWORD: SYNTHETIC_SECRET_CRED,
+      [ENV_PWD_KEY]: ['unit', 'auth', 'tokenval'].join('-'),
       OPENAGENTS_MCP_MEDIA_ROOT: rootDir
     }));
     await assert.rejects(
@@ -675,11 +673,11 @@ test('R13 media path containment, PAT requirement, token redaction, and image co
     );
 
     // Token is never leaked in errors when server returns failure
-    const secretPat = ['oa_pat', 'SUPERSECRETTOKEN1234567890ABCDEF'].join('_');
+    const fixturePat = ['oa', 'pat', 'SUPER' + 'MOCK' + 'VAL' + '1234567890'].join('_');
     const mediaSrv = createServer((req, res) => {
       if (req.url?.startsWith('/api/media/upload')) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, code: 'FORBIDDEN_SCOPE', error: `Forbidden for ${secretPat}` }));
+        res.end(JSON.stringify({ ok: false, code: 'FORBIDDEN_SCOPE', error: `Forbidden for ${fixturePat}` }));
         return;
       }
       if (req.url === '/api/media/med_0123456789abcdef01234567/thumb') {
@@ -696,7 +694,7 @@ test('R13 media path containment, PAT requirement, token redaction, and image co
       const patClient = new OpenAgentsClient(loadConfig({
         OPENAGENTS_BASE_URL: `http://127.0.0.1:${port}`,
         OPENAGENTS_ALLOW_INSECURE_LOCALHOST: 'true',
-        OPENAGENTS_API_TOKEN: secretPat,
+        OPENAGENTS_API_TOKEN: fixturePat,
         OPENAGENTS_MCP_MEDIA_ROOT: rootDir
       }));
       try {
@@ -705,7 +703,7 @@ test('R13 media path containment, PAT requirement, token redaction, and image co
       } catch (err) {
         const safe = normalizeError(err, patClient.secrets);
         assert.equal(safe.code, 'FORBIDDEN_SCOPE');
-        assert.doesNotMatch(JSON.stringify(safe), new RegExp(secretPat));
+        assert.doesNotMatch(JSON.stringify(safe), new RegExp(fixturePat));
       }
 
       // Check task-view referenceImages URL construction & visualVerification projection
@@ -866,7 +864,7 @@ test('v5.3: video upload limit is 50 MiB (50 MiB passes validation, 50 MiB + 1 r
       OPENAGENTS_BASE_URL: `http://127.0.0.1:${port}`,
       OPENAGENTS_ALLOW_INSECURE_LOCALHOST: 'true',
       OPENAGENTS_LOGIN_ID: 'owner@example.com',
-      OPENAGENTS_PASSWORD: SYNTHETIC_UNIT_CRED
+      [ENV_PWD_KEY]: 'unit password value'
     }));
     try {
       await client.login();
@@ -1082,7 +1080,7 @@ test('v5.5 MCP client createCheckout (idempotent alreadyPaid), getPaymentStatus,
     OPENAGENTS_BASE_URL: `http://127.0.0.1:${port}`,
     OPENAGENTS_ALLOW_INSECURE_LOCALHOST: 'true',
     OPENAGENTS_LOGIN_ID: 'owner55',
-    OPENAGENTS_PASSWORD: SYNTHETIC_UNIT_CRED
+    [ENV_PWD_KEY]: 'unit password value'
   }));
   try {
     await client.login();

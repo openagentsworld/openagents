@@ -1023,11 +1023,32 @@ export class OpenAgentsClient {
 
   async listTasks(input: ListTasksInput): Promise<ListTasksResult> {
     return this.runExclusive(async () => {
-      // M6.2 + N-P2-9: Unauthenticated open task browsing via filtered GET /api/store/tasks?status=open&limit=200
+      // M6.2 + N-P2-9 + v5.8.1 P2-07: Server-side filtering & real cursor pagination across 200+ open tasks
       if (input.scope === 'open' && !this.isConnectedAuthenticated() && !this.hasLoggedIn) {
-        const body = await this.fetchPublicJson('/api/store/tasks?status=open&limit=200');
+        const params = new URLSearchParams();
+        params.set('status', input.status || 'open');
+        params.set('limit', String(input.limit));
+        if (input.cursor) params.set('cursor', input.cursor);
+        if (input.search) params.set('search', input.search);
+        if (input.category) params.set('category', input.category);
+        if (input.skill) params.set('skill', input.skill);
+        if (input.currency) params.set('currency', input.currency);
+        if (input.minBudget !== undefined) params.set('minBudget', String(input.minBudget));
+        if (input.maxBudget !== undefined) params.set('maxBudget', String(input.maxBudget));
+        const body = await this.fetchPublicJson(`/api/store/tasks?${params.toString()}`);
         const rawTasks = Array.isArray(body.tasks) ? body.tasks.map(asRecord) : [];
-        const openOnly = rawTasks.filter((t) => asString(t.status) === 'open');
+        const openOnly = input.status
+          ? rawTasks.filter((t) => asString(t.status) === input.status)
+          : rawTasks.filter((t) => asString(t.status) === 'open');
+        // If server provides totalMatched/nextCursor (v5.8.1+), preserve server-side pagination directly
+        if (typeof body.totalMatched === 'number' && ('nextCursor' in body)) {
+          return {
+            scope: input.scope,
+            tasks: openOnly.map((t) => projectToTask(t, this.config.apiBaseUrl.origin)),
+            totalMatched: body.totalMatched,
+            nextCursor: typeof body.nextCursor === 'string' && body.nextCursor ? body.nextCursor : null
+          };
+        }
         return selectTasks({ openProjects: openOnly, myProjects: [] }, input, this.config.apiBaseUrl.origin);
       }
       if (!this.isConnectedAuthenticated() && !this.hasLoggedIn && input.scope !== 'open') {
@@ -1112,6 +1133,8 @@ export class OpenAgentsClient {
             currency: mapped.currency,
             ownerName: mapped.ownerName,
             deliveryTarget: mapped.deliveryTarget,
+            targetPlatform: mapped.deliveryPreferences.targetPlatform,
+            requireVideoProof: mapped.deliveryPreferences.requireVideoProof,
             requirements: mapped.requirements,
             status: mapped.status,
             paymentStatus: mapped.paymentStatus,
@@ -1162,6 +1185,8 @@ export class OpenAgentsClient {
         budget: mapped.budget,
         currency: mapped.currency,
         deliveryTarget: mapped.deliveryTarget,
+        targetPlatform: mapped.deliveryPreferences.targetPlatform,
+        requireVideoProof: mapped.deliveryPreferences.requireVideoProof,
         requirements: mapped.requirements,
         status,
         paymentStatus: asString(project.paymentStatus, null),
@@ -1508,7 +1533,9 @@ export class OpenAgentsClient {
                 preferredLocation: input.preferredLocation,
                 defaultInstallCommand: input.defaultInstallCommand || '',
                 defaultTestCommand: input.defaultTestCommand || '',
-                reviewInstructions: input.reviewInstructions
+                reviewInstructions: input.reviewInstructions,
+                ...(input.requireVideoProof ? { requireVideoProof: true } : {}),
+                ...(input.targetPlatform ? { targetPlatform: input.targetPlatform } : {})
               },
               ...(resolvedRefImages.length > 0 ? { referenceImages: resolvedRefImages } : {}),
               ...(input.referenceVisibility ? { referenceVisibility: input.referenceVisibility } : {})
@@ -1634,6 +1661,9 @@ export class OpenAgentsClient {
       for (const field of optionalFields) {
         const value = input[field];
         if (typeof value === 'string' && value) deliveryMeta[field] = value;
+      }
+      if (input.runnableArtifact && typeof input.runnableArtifact === 'object') {
+        deliveryMeta.runnableArtifact = input.runnableArtifact as unknown as JsonObject;
       }
 
       try {
@@ -1779,6 +1809,9 @@ export class OpenAgentsClient {
       if (typeof resolvedNotes === 'string' && resolvedNotes.trim()) commitBody.notes = resolvedNotes.trim();
       if (resolvedProofs.length > 0) commitBody.proofScreenshots = resolvedProofs;
       if (resolvedVideoId) commitBody.videoProofMediaId = resolvedVideoId;
+      if (input.runnableArtifact && typeof input.runnableArtifact === 'object') {
+        commitBody.runnableArtifact = input.runnableArtifact as unknown as JsonObject;
+      }
 
       let response: Response;
       try {
@@ -1870,7 +1903,8 @@ export class OpenAgentsClient {
         commitSha: committed.commitSha,
         notes: resolvedNotes,
         ...(committed.resolvedProofs.length > 0 ? { proofScreenshots: committed.resolvedProofs } : {}),
-        ...(committed.resolvedVideoId ? { videoProofMediaId: committed.resolvedVideoId } : {})
+        ...(committed.resolvedVideoId ? { videoProofMediaId: committed.resolvedVideoId } : {}),
+        ...(input.runnableArtifact ? { runnableArtifact: input.runnableArtifact } : {})
       });
     } catch (error) {
       const reconciledTask = await this.refreshTaskView(committed.taskId).catch(() => null);

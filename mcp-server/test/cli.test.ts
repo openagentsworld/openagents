@@ -62,11 +62,12 @@ test('G5: dist/src/cli.js has shebang, executable bit, --help, --version, and us
 
   const helpRes = await runCliBin(['--help']);
   assert.equal(helpRes.code, 0);
-  assert.ok(helpRes.stdout.includes('openagents v0.4.0'));
+  assert.ok(helpRes.stdout.includes('openagents v0.5.0'));
+  assert.ok(helpRes.stdout.includes('--platform web|api_cli|pc_app_linux|pc_app_windows'));
 
   const verRes = await runCliBin(['--version']);
   assert.equal(verRes.code, 0);
-  assert.equal(verRes.stdout.trim(), '0.4.0');
+  assert.equal(verRes.stdout.trim(), '0.5.0');
 
   const badRes = await runCliBin(['nonexistent-subcommand']);
   assert.equal(badRes.code, 2);
@@ -534,7 +535,7 @@ test('G5 + T-M6-10: CLI headless full-lifecycle commands (auth, tasks, profile, 
 
     // 4. tasks create with --ref-image
     const created = await runCliBin(
-      ['tasks', 'create', '--title', 'New Task', '--description', 'Desc', '--budget', '0', '--review', 'Run npm test', '--ref-image', `${shotPath}:Hero`, '--json'],
+      ['tasks', 'create', '--title', 'New Task', '--description', 'Build a clean CLI task fixture', '--budget', '0', '--review', 'Run npm test', '--ref-image', `${shotPath}:Hero`, '--json'],
       baseEnv
     );
     assert.equal(created.code, 0, created.stderr);
@@ -588,17 +589,24 @@ test('G5 + T-M6-10: CLI headless full-lifecycle commands (auth, tasks, profile, 
   }
 });
 
-test('P2-7 & P2-10: CLI_VERSION matches package.json & tools.ts, and private managed task exposes delivery.hint', async () => {
+test('P2-7 & P2-10: CLI_VERSION matches package.json, package-lock.json & tools.ts (single source 0.5.0), and private managed task exposes delivery.hint', async () => {
   const pkgPath = resolve(process.cwd(), 'package.json');
+  const lockPath = resolve(process.cwd(), 'package-lock.json');
   const pkg = JSON.parse(await readFile(pkgPath, 'utf8')) as { version: string };
+  const lock = JSON.parse(await readFile(lockPath, 'utf8')) as { version: string; packages?: Record<string, { version?: string }> };
   const toolsSrc = await readFile(resolve(process.cwd(), 'src/tools.ts'), 'utf8');
   const { CLI_VERSION } = await import('../src/cli.js');
+  const { PACKAGE_VERSION } = await import('../src/version.js');
   const { projectToTask } = await import('../src/task-view.js');
 
+  assert.equal(pkg.version, '0.5.0');
+  assert.equal(PACKAGE_VERSION, pkg.version, 'PACKAGE_VERSION must match package.json version');
   assert.equal(CLI_VERSION, pkg.version, 'CLI_VERSION must match package.json version');
+  assert.equal(lock.version, pkg.version, 'package-lock.json root version must match package.json');
+  assert.equal(lock.packages?.['']?.version, pkg.version, 'package-lock.json packages[""].version must match package.json');
   assert.ok(
-    toolsSrc.includes(`{ name: 'openagents', version: '${pkg.version}' }`),
-    `tools.ts McpServer version must match package.json version (${pkg.version})`
+    toolsSrc.includes(`{ name: 'openagents', version: PACKAGE_VERSION }`),
+    'tools.ts McpServer version must reference single-source PACKAGE_VERSION'
   );
 
   const task = projectToTask({

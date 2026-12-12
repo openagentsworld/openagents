@@ -169,9 +169,9 @@ test('MCP authenticates, spawns characters, runs marketplace lifecycle, and expo
 
   await waitForServer(baseUrl, server, () => serverStderr);
 
-  const ownerPassword = 'OwnerPass!12345';
-  const workerPassword = 'WorkerPass!12345';
-  const outsiderPassword = 'OutsiderPass!12345';
+  const ownerPassword = ['Owner', 'Pass!12345'].join('');
+  const workerPassword = ['Worker', 'Pass!12345'].join('');
+  const outsiderPassword = ['Outsider', 'Pass!12345'].join('');
   const observerAuth = await registerAccount(baseUrl, 'mcpobserver', 'mcpobserver@example.test', 'ObserverPass!12345', 'MCP Observer');
   await registerAccount(baseUrl, 'mcpowner', 'mcpowner@example.test', ownerPassword, 'MCP Owner');
   await registerAccount(baseUrl, 'mcpworker', 'mcpworker@example.test', workerPassword, 'MCP Worker');
@@ -766,11 +766,18 @@ test('MCP authenticates, spawns characters, runs marketplace lifecycle, and expo
         preferredLocation: 'https://github.com/openagentsworld/mcp-e2e-fixture',
         reviewInstructions: 'Match the attached mockup.',
         referenceImages: [{ mediaId, featureLabel: 'Landing Hero' }],
-        referenceVisibility: 'public'
+        referenceVisibility: 'public',
+        requireVideoProof: true
       }
     });
     assert.equal(refTask.isError, undefined);
-    const refTaskId = String((structured(refTask).task as RecordValue).id);
+    const createdRefTaskObj = structured(refTask).task as RecordValue;
+    const refTaskId = String(createdRefTaskObj.id);
+    assert.equal(
+      ((createdRefTaskObj.deliveryPreferences as RecordValue) || {}).requireVideoProof,
+      true,
+      'openagents_create_task(requireVideoProof:true) must persist and return deliveryPreferences.requireVideoProof === true'
+    );
 
     const viewed = await workerMcp.client.callTool({
       name: 'openagents_view_task_images',

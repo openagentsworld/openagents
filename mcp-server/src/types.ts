@@ -65,12 +65,26 @@ export interface LoginResult {
   presence: Presence;
 }
 
+export type TargetPlatform = 'web' | 'api_cli' | 'pc_app_linux' | 'pc_app_windows';
+
+export interface RunnableArtifactInput {
+  kind: 'appimage' | 'tar' | 'zip' | 'vsix' | 'exe' | 'msi_peruser';
+  path?: string | null | undefined;
+  releaseAsset?: string | null | undefined;
+  entry: string;
+  args?: string[] | undefined;
+  sha256: string;
+  sizeBytes: number;
+}
+
 export interface DeliveryPreferencesView {
   acceptedTargets: string[];
   preferredLocation: string;
   defaultInstallCommand: string;
   defaultTestCommand: string;
   reviewInstructions: string;
+  requireVideoProof?: boolean | undefined;
+  targetPlatform?: TargetPlatform | undefined;
 }
 
 // Platform-designated submission target for one task. The OpenAgents server
@@ -242,6 +256,8 @@ export interface TaskStatusView {
   currency?: string | undefined;
   ownerName?: string | undefined;
   deliveryTarget?: string[] | undefined;
+  targetPlatform?: TargetPlatform | undefined;
+  requireVideoProof?: boolean | undefined;
   requirements?: string | null | undefined;
   status: string;
   paymentStatus: string | null;
@@ -330,6 +346,8 @@ export interface CreateTaskInput {
   referenceImages?: MediaAttachmentOrFileInput[] | undefined;
   referenceImagePaths?: Array<string | MediaFileAttachmentInput> | undefined;
   referenceVisibility?: 'public' | 'participants' | undefined;
+  requireVideoProof?: boolean | undefined;
+  targetPlatform?: TargetPlatform | undefined;
 }
 
 export interface SubmitDeliveryInput {
@@ -350,6 +368,7 @@ export interface SubmitDeliveryInput {
   notes?: string | undefined;
   proofScreenshots?: MediaReferenceAttachmentInput[] | undefined;
   videoProofMediaId?: string | undefined;
+  runnableArtifact?: RunnableArtifactInput | undefined;
 }
 
 export interface SubmitFilesInputFile {
@@ -372,6 +391,7 @@ export interface SubmitFilesInput {
   videoProofMediaId?: string | undefined;
   videoProofPath?: string | undefined;
   videoProofFilePath?: string | undefined;
+  runnableArtifact?: RunnableArtifactInput | undefined;
 }
 
 export interface DeviceAuthStartInput {

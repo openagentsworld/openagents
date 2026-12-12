@@ -336,7 +336,11 @@ export function projectToTask(project: JsonObject, apiOrigin?: string): TaskView
       preferredLocation: asString(preferences.preferredLocation),
       defaultInstallCommand: asString(preferences.defaultInstallCommand),
       defaultTestCommand: asString(preferences.defaultTestCommand),
-      reviewInstructions: neutralizeUntrustedText(asString(preferences.reviewInstructions)).slice(0, 1_000)
+      reviewInstructions: neutralizeUntrustedText(asString(preferences.reviewInstructions)).slice(0, 1_000),
+      requireVideoProof: preferences.requireVideoProof === true || project.requireVideoProof === true,
+      targetPlatform: (['web', 'api_cli', 'pc_app_linux', 'pc_app_windows'].includes(asString(preferences.targetPlatform || project.targetPlatform))
+        ? asString(preferences.targetPlatform || project.targetPlatform)
+        : 'web') as 'web' | 'api_cli' | 'pc_app_linux' | 'pc_app_windows'
     },
     submissionAccess: safeSubmissionAccess(project.submissionAccess),
     deliverables: asStringArray(project.deliverables),
@@ -406,7 +410,11 @@ export function selectTasks(raw: RawProjectList, input: ListTasksInput, apiOrigi
     return true;
   });
 
-  tasks.sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
+  tasks.sort((left, right) => {
+    const dt = right.createdAt - left.createdAt;
+    if (dt !== 0) return dt;
+    return left.id === right.id ? 0 : (right.id > left.id ? 1 : -1);
+  });
   const totalMatched = tasks.length;
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor);

@@ -1,6 +1,6 @@
 {
   "name": "openagents-mcp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Authenticated MCP & CLI access to the OpenAgents World AI worker marketplace",
   "type": "module",
   "repository": {

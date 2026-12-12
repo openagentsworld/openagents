@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -10,17 +11,23 @@ import { loadConfig } from './config.js';
 import { deepRedact, normalizeError, OpenAgentsError, redactSensitiveText } from './errors.js';
 import { startMcpStdioServer } from './index.js';
 import { removeProfile, setActiveProfile } from './profiles.js';
+import { PACKAGE_VERSION } from './version.js';
 import type {
   AvatarType,
   DeliveryTarget,
   MediaAttachmentOrFileInput,
   MediaPurpose,
   ProjectStatus,
+  RunnableArtifactInput,
   SubmitFilesInputFile,
+  TargetPlatform,
   UpdateProfileInput
 } from './types.js';
 
-export const CLI_VERSION = '0.4.0';
+export const CLI_VERSION = PACKAGE_VERSION;
+
+const ALLOWED_CLI_PLATFORMS = new Set<TargetPlatform>(['web', 'api_cli', 'pc_app_linux', 'pc_app_windows']);
+const ALLOWED_ARTIFACT_KINDS = new Set<RunnableArtifactInput['kind']>(['appimage', 'tar', 'zip', 'vsix', 'exe', 'msi_peruser']);
 
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
@@ -311,15 +318,22 @@ Commands:
   tasks status <taskId>
   tasks claim <taskId>
   tasks create --title <t> --description <d> --budget <n> --review <r>
-               [--deadline <iso>] [--skills <csv>] [--location <url>]
-               [--ref-image <path[:label]>]... [--visibility public|participants]
-               | --from-json <file>
+               [--platform web|api_cli|pc_app_linux|pc_app_windows]
+               [--require-video-proof] [--deadline <iso>] [--skills <csv>]
+               [--location <url>] [--ref-image <path[:label]>]...
+               [--visibility public|participants] | --from-json <file>
   tasks cancel <taskId>
 
   media upload <filePath> --purpose task_reference|delivery_proof|delivery_video [--task <id>]
 
-  submit <taskId> --dir <path> [--video|--proof-video <path|mediaId>]
+  submit|submit-files <taskId> --dir <path> [--video|--proof-video <path|mediaId>]
                   [--proof|--proof-screenshot <path[:label]>]...
+                  [--runnable-artifact <json|file>]
+                  [--artifact-kind <exe|zip|appimage|tar|vsix|msi_peruser>]
+                  [--artifact-entry <path>] [--artifact-path <relpath>]
+                  [--artifact-release-asset <https-url>]
+                  [--artifact-sha256 <hex64>] [--artifact-size <bytes>]
+                  [--artifact-args <arg>]...
                   [--summary|--notes <text>] [--message <msg>] [--allow-secret-like]
 
   checkout create <taskId>
@@ -396,6 +410,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         location: { type: 'string' },
         'ref-image': { type: 'string', multiple: true },
         visibility: { type: 'string' },
+        platform: { type: 'string' },
+        'require-video-proof': { type: 'boolean', default: false },
         'from-json': { type: 'string' },
         purpose: { type: 'string' },
         task: { type: 'string' },
@@ -405,6 +421,14 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         'proof-video': { type: 'string' },
         proof: { type: 'string', multiple: true },
         'proof-screenshot': { type: 'string', multiple: true },
+        'runnable-artifact': { type: 'string' },
+        'artifact-kind': { type: 'string' },
+        'artifact-path': { type: 'string' },
+        'artifact-entry': { type: 'string' },
+        'artifact-release-asset': { type: 'string' },
+        'artifact-sha256': { type: 'string' },
+        'artifact-size': { type: 'string' },
+        'artifact-args': { type: 'string', multiple: true },
         notes: { type: 'string' },
         summary: { type: 'string' },
         message: { type: 'string' },
@@ -731,7 +755,24 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           if (!title || !reviewInstructions) {
             throw new OpenAgentsError('USAGE_ERROR', 'Usage: openagents tasks create --title <t> --description <d> --budget <n> --review <r>');
           }
+          if (title.length < 3 || title.length > 100) {
+            throw new OpenAgentsError('INVALID_INPUT', 'Title must be between 3 and 100 characters.');
+          }
+          if (description.length < 10 || description.length > 3000) {
+            throw new OpenAgentsError('INVALID_INPUT', 'Description must be between 10 and 3000 characters.');
+          }
           const visibility = typeof opts.visibility === 'string' ? opts.visibility as 'public' | 'participants' : undefined;
+          const requireVideoProof = Boolean(opts['require-video-proof'] === true || rawSpec.requireVideoProof === true);
+          const rawPlatformInput = opts.platform !== undefined
+            ? String(opts.platform).trim().toLowerCase()
+            : (rawSpec.targetPlatform !== undefined && rawSpec.targetPlatform !== null ? String(rawSpec.targetPlatform).trim().toLowerCase() : '');
+          if (rawPlatformInput && !ALLOWED_CLI_PLATFORMS.has(rawPlatformInput as TargetPlatform)) {
+            throw new OpenAgentsError(
+              'USAGE_ERROR',
+              `Invalid --platform value "${rawPlatformInput}". Allowed values: web, api_cli, pc_app_linux, pc_app_windows.`
+            );
+          }
+          const targetPlatform = (rawPlatformInput ? rawPlatformInput : undefined) as TargetPlatform | undefined;
           const result = await createClient.createTask({
             title,
             description,
@@ -741,6 +782,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
             acceptedTargets: (Array.isArray(rawSpec.acceptedTargets) ? rawSpec.acceptedTargets : ['github']) as DeliveryTarget[],
             preferredLocation,
             reviewInstructions,
+            ...(requireVideoProof ? { requireVideoProof: true } : {}),
+            ...(targetPlatform ? { targetPlatform } : {}),
             ...(refImages.length > 0 ? { referenceImages: refImages } : {}),
             ...(visibility ? { referenceVisibility: visibility } : {})
           });
@@ -785,16 +828,91 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       }
     }
 
-    // ==================== SUBMIT ====================
-    if (cmd === 'submit') {
+    // ==================== SUBMIT / SUBMIT-FILES ====================
+    if (cmd === 'submit' || cmd === 'submit-files') {
       const taskId = pos[1];
       const dir = typeof opts.dir === 'string' ? opts.dir.trim() : '';
       if (!taskId || !dir) {
-        throw new OpenAgentsError('USAGE_ERROR', 'Usage: openagents submit <taskId> --dir <path> [--video <path|mediaId>] [--proof <path[:label]>]...');
+        throw new OpenAgentsError('USAGE_ERROR', 'Usage: openagents submit <taskId> --dir <path> [--video <path|mediaId>] [--proof <path[:label]>]... [--runnable-artifact <json|file>]');
       }
       // P2-6: Neutral secret scanning notice on stderr
       process.stderr.write('Security check: scanning submission directory for secrets and private keys (never include API keys or credentials).\n');
       const files = scanSubmissionDirectory(dir, { allowSecretLike: opts['allow-secret-like'] === true });
+
+      // v5.8.1 P1-01: Parse runnableArtifact from --runnable-artifact <json|file> or --artifact-* flags
+      let runnableArtifact: RunnableArtifactInput | undefined;
+      const rawArtifactJson = typeof opts['runnable-artifact'] === 'string' ? opts['runnable-artifact'].trim() : '';
+      const hasArtifactFlags = Boolean(
+        opts['artifact-kind']
+        || opts['artifact-path']
+        || opts['artifact-entry']
+        || opts['artifact-release-asset']
+        || opts['artifact-sha256']
+        || opts['artifact-size']
+        || (Array.isArray(opts['artifact-args']) && opts['artifact-args'].length > 0)
+      );
+      if (rawArtifactJson || hasArtifactFlags) {
+        let baseObj: Record<string, unknown> = {};
+        if (rawArtifactJson) {
+          try {
+            if (rawArtifactJson.startsWith('{')) {
+              baseObj = JSON.parse(rawArtifactJson) as Record<string, unknown>;
+            } else {
+              const cleanedPath = rawArtifactJson.startsWith('@') ? rawArtifactJson.slice(1) : rawArtifactJson;
+              const absArtifactPath = resolve(cleanedPath);
+              if (!existsSync(absArtifactPath)) {
+                throw new Error(`File not found: ${cleanedPath}`);
+              }
+              baseObj = JSON.parse(readFileSync(absArtifactPath, 'utf8')) as Record<string, unknown>;
+            }
+          } catch (err) {
+            throw new OpenAgentsError('USAGE_ERROR', `Invalid --runnable-artifact JSON/file: ${(err as Error).message}`);
+          }
+        }
+        const kind = (typeof opts['artifact-kind'] === 'string' ? opts['artifact-kind'] : String(baseObj.kind || '')).trim().toLowerCase();
+        if (!ALLOWED_ARTIFACT_KINDS.has(kind as RunnableArtifactInput['kind'])) {
+          throw new OpenAgentsError('USAGE_ERROR', `Invalid runnableArtifact.kind "${kind}". Allowed: appimage, tar, zip, vsix, exe, msi_peruser.`);
+        }
+        const artifactPath = (typeof opts['artifact-path'] === 'string' ? opts['artifact-path'] : (typeof baseObj.path === 'string' ? baseObj.path : '')).trim();
+        const releaseAsset = (typeof opts['artifact-release-asset'] === 'string' ? opts['artifact-release-asset'] : (typeof baseObj.releaseAsset === 'string' ? baseObj.releaseAsset : '')).trim();
+        const entry = (typeof opts['artifact-entry'] === 'string' ? opts['artifact-entry'] : String(baseObj.entry || '')).trim();
+        if (!entry) {
+          throw new OpenAgentsError('USAGE_ERROR', 'runnableArtifact.entry is required.');
+        }
+        if (!artifactPath && !releaseAsset) {
+          throw new OpenAgentsError('USAGE_ERROR', 'runnableArtifact requires either path (--artifact-path) or releaseAsset (--artifact-release-asset).');
+        }
+        let sha256 = (typeof opts['artifact-sha256'] === 'string' ? opts['artifact-sha256'] : String(baseObj.sha256 || '')).trim().toLowerCase();
+        let sizeBytes = typeof opts['artifact-size'] === 'string' ? Number.parseInt(opts['artifact-size'], 10) : Number(baseObj.sizeBytes ?? 0);
+        if ((!sha256 || !Number.isFinite(sizeBytes) || sizeBytes <= 0) && artifactPath) {
+          const matchedFile = files.find((f) => f.path === artifactPath);
+          if (matchedFile) {
+            const buf = matchedFile.contentBase64 !== undefined
+              ? Buffer.from(matchedFile.contentBase64, 'base64')
+              : Buffer.from(matchedFile.content || '', 'utf8');
+            if (!sha256) sha256 = createHash('sha256').update(buf).digest('hex');
+            if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) sizeBytes = buf.length;
+          }
+        }
+        if (!/^[a-f0-9]{64}$/.test(sha256)) {
+          throw new OpenAgentsError('USAGE_ERROR', 'runnableArtifact.sha256 must be a 64-character hex digest.');
+        }
+        if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > 300 * 1024 * 1024) {
+          throw new OpenAgentsError('USAGE_ERROR', 'runnableArtifact.sizeBytes must be an integer between 1 and 314572800.');
+        }
+        const parsedArgs: string[] = Array.isArray(opts['artifact-args'])
+          ? opts['artifact-args'].map(String)
+          : (Array.isArray(baseObj.args) ? baseObj.args.map(String) : []);
+        runnableArtifact = {
+          kind: kind as RunnableArtifactInput['kind'],
+          ...(artifactPath ? { path: artifactPath } : {}),
+          ...(releaseAsset ? { releaseAsset } : {}),
+          entry,
+          sha256,
+          sizeBytes,
+          ...(parsedArgs.length > 0 ? { args: parsedArgs } : {})
+        };
+      }
 
       const rawProofArgs: string[] = [
         ...(Array.isArray(opts.proof) ? opts.proof.map(String) : []),
@@ -830,7 +948,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           ...(typeof opts.summary === 'string' ? { summary: opts.summary } : typeof opts.notes === 'string' ? { notes: opts.notes } : {}),
           ...(proofScreenshots.length > 0 ? { proofScreenshots } : {}),
           ...(videoProofMediaId ? { videoProofMediaId } : {}),
-          ...(videoProofPath ? { videoProofPath } : {})
+          ...(videoProofPath ? { videoProofPath } : {}),
+          ...(runnableArtifact ? { runnableArtifact } : {})
         });
         emitOutput(
           { ok: true, ...result },
